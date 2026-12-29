@@ -195,6 +195,35 @@ class OrderProposalBehaviourTest {
         assertEquals(1, t.seen.count { it.base == "ledger" })
     }
 
+    /** The proposal names the same order; a refused one leaves the outcome unknown. */
+    @Test
+    fun `placeOrder raises the signed order when one gateway gates it and another is lost`() {
+        val signatures = mutableListOf<String>()
+        fun place(ledger: String): PlacedOrder {
+            val transport = object : Transport() {
+                override fun gatewayExchange(baseUrl: String, suffix: String, body: String?): Pair<Int, String> = when {
+                    suffix != "/order" -> 200 to if (suffix.endsWith("/orders")) "[]" else "{}"
+                    baseUrl == config.gateways.first() -> 200 to """{"status":"fail","code":"APPROVAL_REQUIRED","error":"needs approval"}"""
+                    else -> throw java.io.IOException("simulated failure for $baseUrl")
+                }
+
+                override fun sendOnce(baseUrl: String, path: String, body: String): String {
+                    assertTrue(body.contains("proposeOrder"), body)
+                    signatures.add(body)
+                    return ledger
+                }
+            }
+            return VarnirClient(identity = identity, config = config, privateKey = privateKey, transport = transport)
+                .placeOrder(leg, leg, expire)
+        }
+        val placed = place("""{"${'$'}umid":"u","${'$'}summary":{"commit":1},"${'$'}responses":[{"proposal":"PROP9"}]}""")
+        assertEquals("PROP9", placed.proposal)
+        assertTrue(signatures.single().contains(placed.signed.sig), signatures.single())
+        val error = refusal { place("""{"${'$'}umid":"u","${'$'}summary":{"commit":0,"errors":["Order already filled or cancelled"]}}""") }
+        assertEquals(VarnirErrorCode.NODE_UNREACHABLE, error.code)
+        assertTrue(error.message!!.contains("may be resting"), error.message)
+    }
+
     @Test
     fun `a committed order proposal that names no proposal is OUTCOME_UNKNOWN and carries the umid`() {
         val (c, _) = client(

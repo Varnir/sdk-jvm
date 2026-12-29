@@ -68,6 +68,20 @@ private fun VarnirClient.postInvoice(body: String, retryUnindexed: Boolean): Jso
     }
 }
 
+/**
+ * An interrupt after the call had claimed a wallet: a bare InterruptedException could not name it. The interrupt flag is
+ * restored for the caller's own code.
+ */
+internal fun interruptedAfterClaim(walletId: String, cause: InterruptedException): VarnirException {
+    Thread.currentThread().interrupt()
+    return VarnirException(
+        VarnirErrorCode.OUTCOME_UNKNOWN,
+        "Interrupted after wallet $walletId was assigned; the invoice may or may not have been created. " +
+            "The wallet is yours: use it, do not claim another.",
+        cause = cause,
+    ).also { it.walletId = walletId }
+}
+
 private fun VarnirClient.raiseInvoice(
     givenWalletIds: List<String>?,
     newWallets: NewInvoiceWallets?,
@@ -108,7 +122,15 @@ private fun VarnirClient.raiseInvoice(
     // ownership in its wallet index, which is fed asynchronously, so a
     // brand-new wallet can be refused for a few seconds. Existing wallets never
     // retry.
-    val response = postInvoice(body, retryUnindexed = created != null)
+    val response = try {
+        postInvoice(body, retryUnindexed = created != null)
+    } catch (exception: VarnirException) {
+        // It may have been created; the same call again creates a second one.
+        exception.walletId = created?.firstOrNull()?.id
+        throw exception.repeatSafe(false)
+    } catch (interrupted: InterruptedException) {
+        throw created?.firstOrNull()?.let { interruptedAfterClaim(it.id, interrupted) } ?: interrupted
+    }
 
     val id = Json.str(response, "id")
     val path = Json.str(response, "url")
@@ -116,7 +138,7 @@ private fun VarnirClient.raiseInvoice(
         throw VarnirException(
             VarnirErrorCode.CONTRACT_REJECTED,
             "the invoice was accepted but came back without an id or URL.",
-        )
+        ).also { it.walletId = created?.firstOrNull()?.id }
     }
 
     return VarnirInvoice(id, path, config.apiBaseUrl.trimEnd('/') + path, created)

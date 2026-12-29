@@ -139,12 +139,13 @@ enum class VarnirErrorCode {
  *   policy rather than for a balance or authority reason - which lets a caller
  *   tell "you are not allowed to move this much" from "you do not have this
  *   much".
- * @property retryable true only for [VarnirErrorCode.NODE_UNREACHABLE]. A node
- *   did not answer and another might; everything else is either terminal or
- *   needs the caller to change something first. Note in particular that a
- *   retry of a failed send rebuilds with a fresh expiry and so a fresh umid,
- *   which is a second payment rather than a retry - see core contract
- *   section 7.
+ * @property retryable true when the same call may be made again without
+ *   checking anything: [VarnirErrorCode.NODE_UNREACHABLE] from a read, or
+ *   before anything was sent. Everything else is either terminal or needs the
+ *   caller to change something first. False on
+ *   [VarnirErrorCode.NODE_UNREACHABLE] from a submitted write: a node may have
+ *   committed it and lost the reply, and calling again signs a new
+ *   transaction, which can pay twice - see core contract section 7.
  * @property priorUmid set only when [code] is [VarnirErrorCode.REPEAT_PAYMENT]:
  *   the prior payment's umid, as named in the refusal message. Null otherwise.
  * @property priorAt set only when [code] is [VarnirErrorCode.REPEAT_PAYMENT]:
@@ -163,7 +164,13 @@ open class VarnirException(
     holdUntil: String? = null,
     planLimit: PlanLimitRefusal? = null,
 ) : RuntimeException(message, cause) {
-    open val retryable: Boolean get() = code == VarnirErrorCode.NODE_UNREACHABLE
+    open val retryable: Boolean get() = code == VarnirErrorCode.NODE_UNREACHABLE && !repeatUnsafe
+
+    private var repeatUnsafe = false
+
+    /** Sets [retryable] on a transport failure, for the callers that know whether repeating the call is safe. */
+    internal fun repeatSafe(safe: Boolean): VarnirException = apply { repeatUnsafe = !safe }
+
     val priorUmid: String?
     val priorAt: String?
     val committedUmid: String? = if (code == VarnirErrorCode.OUTCOME_UNKNOWN) committedUmid else null
@@ -191,8 +198,8 @@ open class VarnirException(
         internal set
 
     /**
-     * Set by [createInvoice] when the failing call had claimed a wallet: its id, so the caller can look at it and
-     * pass it as `walletId` on a retry. Null otherwise.
+     * Set when the failing call had claimed a wallet: its id. It is this identity's: use it ([createInvoice]: pass it
+     * as `walletId`), never claim again. Null otherwise.
      */
     var walletId: String? = null
         internal set

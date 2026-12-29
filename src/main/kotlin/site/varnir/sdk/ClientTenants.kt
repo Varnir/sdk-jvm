@@ -59,6 +59,9 @@ fun VarnirClient.leaveTenant(tenantId: String? = null): LeaveTenantResult {
         // Varnir.Tenants runLeave's exact words for "no record at all".
         if (NOTHING_TO_LEAVE.containsMatchIn(rejection.message ?: "")) return LeaveTenantResult(null, true)
         throw rejection
+    } catch (exception: VarnirException) {
+        // Leaving again after a leave that did land answers alreadyLeft.
+        throw exception.repeatSafe(true)
     }
     val umid = Json.str(response, "\$umid") ?: throw VarnirException(
         VarnirErrorCode.OUTCOME_UNKNOWN,

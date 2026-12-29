@@ -676,7 +676,7 @@ object TenantTag {
      * The shape a member's self-tagged transfer is sent in (chain-client
      * `feeBoundShape`), from the gateway-shape [tx] [buildMembershipTransfer]
      * returns, the fee quoted at build time and the caller's OPTIONAL cap
-     * [maxFee] (smallest unit; optional by Adam's decision of 2026-11-30,
+     * [maxFee] (smallest unit; optional,
      * HIGHLY RECOMMENDED: pass the fee the user was shown). The ledger: no
      * cap, the send processes (refused if the fee is above 3% of the amount, and
      * refused right after a fee rise until a cap is signed); fee <= cap, it

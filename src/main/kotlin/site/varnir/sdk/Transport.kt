@@ -39,7 +39,7 @@ class GatewayHttpException(
  */
 class LedgerRejectionException(
     message: String,
-    /** The full ledger response, for a caller that wants to inspect it. */
+    /** The full ledger response, for a caller that wants to inspect it. Empty when the answer was not a JSON object. */
     val raw: GsonObject,
     /**
      * True when, within the same [Transport.sendToAnyNode] call, an earlier
@@ -50,9 +50,67 @@ class LedgerRejectionException(
      * stream position - the money may already have moved. A caller must then
      * treat the outcome as unknown, not as a clean refusal it can edit and
      * retry.
+     *
+     * Also true, with no transport failure, for an answer that does not say
+     * whether the transaction committed: "Result not confirmed",
+     * "Transaction Expired", "Transaction Exists", "Could not check whether
+     * ...", no commits with no errors, or a reply with no `$summary`.
      */
     val afterTransportFailure: Boolean = false,
-) : VarnirException(Errors.classifyRejectionMessage(message), message)
+    /**
+     * The transaction to look up, when an undecided answer names it (the new
+     * umid when the node resent it under one). Not finding it does not prove
+     * that nothing committed.
+     */
+    val umid: String? = null,
+    /** Every error the node gave, in its order. The message is one of them. */
+    val errors: List<String> = listOf(message),
+) : VarnirException(Errors.classifyRejectionMessage(message), message) {
+
+    internal companion object {
+        // The entry node's own answers that do not decide the transaction.
+        // Matched from the start: a contract's refusal that merely quotes one
+        // of them is still a refusal.
+        private val NOT_CONFIRMED = Regex("^Result not confirmed\\b")
+        private val UNDECIDED = Regex(
+            "^(Transaction (Expired|Exists)\\b|Could not check whether [0-9a-f]{64} was already accepted\\b)",
+        )
+        private val RESENT_AS = Regex("\\(resent as ([0-9a-f]{64})\\)\\z")
+        private val UMID = Regex("[0-9a-f]{64}")
+
+        /** The umid an undecided answer names: the one the node resent the transaction under when it says so. */
+        private fun umidNamed(error: String): String? =
+            RESENT_AS.find(error)?.groupValues?.get(1) ?: UMID.find(error)?.value
+
+        /**
+         * The rejection for a node's answer in which nothing committed.
+         *
+         * Every error is read: an undecided one is the message wherever it is
+         * in the list, so the code is never that of the refusal beside it (a
+         * caller would act on that). The one exception is onboarding's "Stream
+         * Name Exists": that name is taken whatever became of this transaction.
+         */
+        fun of(answer: JsonElement, hadTransportFailure: Boolean): LedgerRejectionException {
+            val raw = if (answer.isJsonObject) answer.asJsonObject else GsonObject()
+            val errors = Json.array(Json.obj(raw, "\$summary"), "errors").map { Json.text(it) }
+            val undecided = errors.firstOrNull { NOT_CONFIRMED.containsMatchIn(it) }
+                ?: errors.firstOrNull { UNDECIDED.containsMatchIn(it) }
+            if (undecided != null) {
+                val message = errors.firstOrNull { it.contains("Stream Name Exists", ignoreCase = true) } ?: undecided
+                return LedgerRejectionException(message, raw, true, umidNamed(undecided), errors)
+            }
+            if (errors.isNotEmpty()) {
+                return LedgerRejectionException(errors[0], raw, hadTransportFailure, null, errors)
+            }
+            val said = if (raw.get("\$summary")?.isJsonObject == true) {
+                "the ledger answered no commits and no errors"
+            } else {
+                "the node answered without a result (${answer.toString().take(200)})"
+            }
+            return LedgerRejectionException("$said: the outcome is unknown", raw, true)
+        }
+    }
+}
 
 /** What [Transport.apiExchange] got back: the HTTP status, the body text and the `Retry-After` header, if any. */
 class ApiAnswer(val status: Int, val body: String, val retryAfter: String? = null)
@@ -295,10 +353,9 @@ open class Transport @JvmOverloads constructor(
      * label's rendezvous order. A lock refusal ("Busy Locks" / `IBL01`) is the
      * one rejection retried: the identical signed body is sent again after a
      * jittered wait, at most [attempts] sends in all, then the refusal is
-     * thrown as it is. A refusal after a transport failure is never retried
-     * (the earlier node may have committed it), and "Transaction Exists" on a
-     * resend is reported as an unknown outcome (`afterTransportFailure`),
-     * because an earlier send of these exact bytes may have committed.
+     * thrown as it is. An unknown outcome (`afterTransportFailure`, which
+     * includes "Transaction Exists") is never retried: a node may have
+     * committed it.
      * Ported from `sendToStreamNode` in `entry-node.ts`.
      */
     fun sendToStreamNode(
@@ -316,9 +373,6 @@ open class Transport @JvmOverloads constructor(
             try {
                 return sendToAnyNode(ordered, signedBody)
             } catch (e: LedgerRejectionException) {
-                if (attempt > 1 && Regex("Transaction Exists").containsMatchIn(e.message ?: "")) {
-                    throw LedgerRejectionException(e.message ?: "", e.raw, true)
-                }
                 val retry = !e.afterTransportFailure && EntryNode.isLockRefusal(e.message ?: "") && attempt < attempts
                 if (!retry) throw e
                 sleep(EntryNode.lockRetryDelayMs(attempt, baseDelayMs, random))
@@ -441,10 +495,12 @@ open class Transport @JvmOverloads constructor(
         var hadTransportFailure = false
 
         for (baseUrl in nodes) {
-            val parsed: GsonObject
+            val parsed: JsonElement
             try {
                 val raw = sendOnce(baseUrl, "/", signedBody)
-                parsed = JsonParser.parseString(raw).asJsonObject
+                // Gson reads an empty text as JSON null: an empty reply is no answer.
+                if (raw.isBlank()) throw java.io.IOException("$baseUrl gave an empty reply")
+                parsed = JsonParser.parseString(raw)
             } catch (exception: Exception) {
                 lastTransportError = exception
                 hadTransportFailure = true
@@ -474,27 +530,14 @@ open class Transport @JvmOverloads constructor(
             // waiting for the rest - so the test is `commit > 0`, never
             // `commit == total`.
             val summary = Json.obj(parsed, "\$summary")
-            val committed = Json.int(summary, "commit") > 0
-            val errors = Json.array(summary, "errors")
-
-            if (!committed && errors.isNotEmpty()) {
-                throw LedgerRejectionException(Json.text(errors[0]), parsed, hadTransportFailure)
-            }
-            if (!committed) {
-                // No commit and no error is not a shape the ledger is known to
-                // produce; refusing to guess is better than reporting a payment
-                // either way. This is an answer (not a transport failure), so
-                // the loop stops here too.
-                throw VarnirException(
-                    VarnirErrorCode.CONTRACT_REJECTED,
-                    "the ledger neither committed nor reported an error: $summary",
-                )
+            if (Json.int(summary, "commit") <= 0) {
+                throw LedgerRejectionException.of(parsed, hadTransportFailure)
             }
 
             // Errors on a COMMITTED transaction are left in place for a caller
             // that wants them. They are a signal about node health, not about
             // whether the transaction happened.
-            return parsed
+            return parsed.asJsonObject
         }
 
         throw VarnirException(
@@ -502,6 +545,8 @@ open class Transport @JvmOverloads constructor(
             "none of the ${nodes.size} chain nodes answered. Last transport error: ${lastTransportError?.message}",
             cause = lastTransportError,
         )
+            // Any of them may have committed it and lost the reply.
+            .repeatSafe(!hadTransportFailure)
     }
 
     private fun parse(body: String, what: String): JsonElement = try {

@@ -1450,7 +1450,8 @@ class VarnirClient @JvmOverloads constructor(
             submit(tx, "otk", selfSign = true)
         } catch (exception: VarnirException) {
             // Already onboarded. The id was derivable all along.
-            if (exception.code != VarnirErrorCode.ALREADY_SETTLED) throw exception
+            // Onboarding the same key again returns the identity it already made.
+            if (exception.code != VarnirErrorCode.ALREADY_SETTLED) throw exception.repeatSafe(true)
         }
         return identity
     }

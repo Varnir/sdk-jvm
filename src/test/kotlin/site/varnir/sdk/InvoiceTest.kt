@@ -31,6 +31,9 @@ class InvoiceTest {
     /** How many leading invoice POSTs are refused as "not indexed yet". */
     @Volatile private var refuseFirst = 0
 
+    /** What an accepted invoice POST answers. */
+    @Volatile private var accepted = """{"id":"INV1","url":"/pay/INV1"}"""
+
     @BeforeTest
     fun start() {
         server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
@@ -42,7 +45,7 @@ class InvoiceTest {
             val refused = count <= refuseFirst
             val reply = (
                 if (refused) """{"error":"Every wallet must belong to this identity."}"""
-                else """{"id":"INV1","url":"/pay/INV1"}"""
+                else accepted
                 ).toByteArray()
             exchange.sendResponseHeaders(if (refused) 400 else 200, reply.size.toLong())
             exchange.responseBody.use { it.write(reply) }
@@ -70,6 +73,52 @@ class InvoiceTest {
         privateKey = ownKey,
         transport = transport,
     )
+
+    @Test
+    fun `an invoice request lost after the wallets were assigned names the wallet`() {
+        server.stop(0)
+        val e = assertFailsWith<VarnirException> {
+            client(transport()).createScannerInvoice(NewInvoiceWallets(listOf("niles")), "x", "1")
+        }
+        assertEquals(VarnirErrorCode.NODE_UNREACHABLE, e.code)
+        assertEquals(false, e.retryable)
+        assertEquals("WNILE", e.walletId)
+    }
+
+    @Test
+    fun `an answer with no invoice in it names the wallet`() {
+        accepted = "{}"
+        val e = assertFailsWith<VarnirException> {
+            client(transport()).createScannerInvoice(NewInvoiceWallets(listOf("niles")), "x", "1")
+        }
+        assertEquals(false, e.retryable)
+        assertEquals("WNILE", e.walletId)
+    }
+
+    @Test
+    fun `an interrupt while the wallet index lags names the wallet and keeps the interrupt flag`() {
+        refuseFirst = Int.MAX_VALUE
+        val client = client(transport()).also { it.invoiceWalletRetryDelayMs = 30_000 }
+        var error: Throwable? = null
+        var flag = false
+        val caller = Thread {
+            error = runCatching {
+                client.createScannerInvoice(NewInvoiceWallets(listOf("niles")), "x", "1")
+            }.exceptionOrNull()
+            flag = Thread.currentThread().isInterrupted
+        }
+        caller.start()
+        while (caller.isAlive && caller.state != Thread.State.TIMED_WAITING) Thread.sleep(5)
+        while (synchronized(invoiceBodies) { invoiceBodies.isEmpty() }) Thread.sleep(5)
+        Thread.sleep(100)
+        caller.interrupt()
+        caller.join(10_000)
+        val e = error as VarnirException
+        assertEquals(VarnirErrorCode.OUTCOME_UNKNOWN, e.code)
+        assertEquals(false, e.retryable)
+        assertEquals("WNILE", e.walletId)
+        assertTrue(e.cause is InterruptedException && flag)
+    }
 
     @Test
     fun `new wallets get one wallet per distinct chain and mark the body last`() {

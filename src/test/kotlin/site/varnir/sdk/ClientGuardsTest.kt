@@ -500,6 +500,7 @@ class ClientGuardsTest {
             transport.sendToAnyNode(listOf("https://node1"), "{}")
         }
         assertEquals(VarnirErrorCode.NODE_UNREACHABLE, exception.code)
-        assertTrue(exception.retryable)
+        // The node behind the page may have committed it.
+        assertFalse(exception.retryable)
     }
 }

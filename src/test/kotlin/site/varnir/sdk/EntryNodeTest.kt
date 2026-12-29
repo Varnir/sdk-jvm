@@ -3,7 +3,6 @@ package site.varnir.sdk
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
-import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 /**
@@ -90,16 +89,16 @@ class EntryNodeTest {
     }
 
     @Test
-    fun `Transaction Exists on a resend is an unknown outcome, never a clean refusal`() {
+    fun `Transaction Exists is an unknown outcome, never a clean refusal`() {
         var calls = 0
         val transport = FakeTransport { _, _ -> if (++calls == 1) refusal("Busy Locks") else refusal("Transaction Exists") }
         val e = assertFailsWith<LedgerRejectionException> { transport.sendToStreamNode(nodes, "{}", id('a'), sleep = {}) }
         assertTrue(e.afterTransportFailure)
-        // The first send's own "Transaction Exists" (attempt 1) would be a plain refusal.
+        // On the first send too: another call may have sent these bytes.
         calls = 100
         val e2 = assertFailsWith<LedgerRejectionException> {
             FakeTransport { _, _ -> refusal("Transaction Exists") }.sendToStreamNode(nodes, "{}", id('a'), sleep = {})
         }
-        assertFalse(e2.afterTransportFailure)
+        assertTrue(e2.afterTransportFailure)
     }
 }

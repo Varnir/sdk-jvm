@@ -86,8 +86,7 @@ enum class WalletCheckRetry(val wire: String) {
  * rest is the server's own detail and retry guidance.
  *
  * [retryable] here means "retry with the same ref (or after the wait)": the ref
- * makes the resend safe. The base rule (node unreachable only) is about
- * resending signed bytes, which this is not.
+ * makes the resend safe. The base rule is about calls that carry no ref.
  */
 open class WalletCheckException(
     code: VarnirErrorCode,

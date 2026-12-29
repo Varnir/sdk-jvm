@@ -1384,7 +1384,7 @@ class LedgerInvoiceTest {
         }
     }
 
-    // -- review of #1231: the ledger, not a listing or a node's message, decides ------------------------------
+    // -- The ledger, not a listing or a node's message, decides ------------------------------
 
     @Test
     fun `h1 the pay-to address comes from the ledger not the gateway listing`() {
@@ -1864,7 +1864,9 @@ class LedgerInvoiceTest {
         val t = env()
         val fixed = t.retryEnv()
         t.world.loseReply = 1
-        assertEquals(VarnirErrorCode.NODE_UNREACHABLE, fails<VarnirException> { t.create(fixedExpireAt = fixed) }.code)
+        val lost = fails<VarnirException> { t.create(fixedExpireAt = fixed) }
+        assertEquals(VarnirErrorCode.NODE_UNREACHABLE, lost.code)
+        assertTrue(lost.retryable)
     }
 
     @Test
@@ -1899,13 +1901,14 @@ class LedgerInvoiceTest {
         assertEquals(w3, invoice.walletId)
         assertEquals(3, e.world.reads.count { it == w3 }, "two ownerless reads, then the owner")
         assertEquals(1, e.world.sent.size)
-        // Never owned in the budget: retryable OUTCOME_UNKNOWN carrying the wallet id, nothing signed.
+        // Never owned in the budget: OUTCOME_UNKNOWN carrying the wallet id, not retryable, nothing signed.
         val late = env()
         late.world.streams[w3] = late.world.walletDoc(w3).also { it.remove("owner") }
         late.world.claimOwnerLagReads = 100
         val err = fails<VarnirException> { late.create() }
         assertEquals(VarnirErrorCode.OUTCOME_UNKNOWN, err.code)
         assertEquals(w3, err.walletId)
+        assertFalse(err.retryable)
         assertTrue(late.world.sent.isEmpty())
     }
 

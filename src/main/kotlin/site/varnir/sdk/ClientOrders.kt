@@ -244,8 +244,8 @@ fun VarnirClient.fillOrder(
 
     val response = submit(tx, identity)
     return Json.str(response, "\$umid") ?: throw VarnirException(
-        VarnirErrorCode.CONTRACT_REJECTED,
-        "the ledger accepted the fill but returned no transaction id to track it by.",
+        VarnirErrorCode.OUTCOME_UNKNOWN,
+        "The ledger accepted the fill but returned no transaction id to track it by.",
     )
 }
 
@@ -360,12 +360,14 @@ fun VarnirClient.postOrder(signed: SignedOrder) {
     val failures = mutableListOf<String>()
     var planRefusal: VarnirException? = null
     var gated: VarnirException? = null
+    var unanswered = false
     var posted = 0
 
     for (gateway in config.gateways) {
         try {
             val answer = transport.gatewayPost(listOf(gateway), "/order", body)
-            if (answer.isJsonObject && Json.str(answer, "status") == "fail") {
+            val status = if (answer.isJsonObject) Json.str(answer, "status") else null
+            if (status == "fail") {
                 // The gateway's open-orders plan cap (minigate order-plan-gate.ts).
                 val refusal = PlanLimits.parsePlanLimit(answer)
                 if (refusal != null) throw VarnirException(VarnirErrorCode.PLAN_LIMIT, refusal.error, planLimit = refusal)
@@ -376,21 +378,30 @@ fun VarnirClient.postOrder(signed: SignedOrder) {
                 }
                 throw VarnirException(VarnirErrorCode.CONTRACT_REJECTED, Json.str(answer, "error") ?: "order rejected")
             }
+            if (status != "ok") {
+                // A 5xx with a JSON body, say: the gateway behind it may have booked the order.
+                throw VarnirException(VarnirErrorCode.NODE_UNREACHABLE, "the gateway gave no readable answer")
+            }
             posted++
         } catch (exception: VarnirException) {
             failures.add("$gateway: ${exception.message}")
+            if (exception.code == VarnirErrorCode.NODE_UNREACHABLE) unanswered = true
             if (exception.code == VarnirErrorCode.PLAN_LIMIT && planRefusal == null) planRefusal = exception
             if (exception.code == VarnirErrorCode.TREASURY_GATED && gated == null) gated = exception
         }
     }
 
     if (posted == 0) {
-        planRefusal?.let { throw it }
-        gated?.let { throw it }
-        throw VarnirException(
-            VarnirErrorCode.NODE_UNREACHABLE,
-            "no gateway accepted the order: ${failures.joinToString("; ")}",
-        )
+        // A gateway that did not answer may have booked the order, so a
+        // refusal from another is the answer only when every one refused.
+        val refusal = planRefusal ?: gated
+        if (!unanswered && refusal != null) throw refusal
+        val message =
+            if (unanswered) "the order may be resting: not every gateway answered. Check your open orders before placing it again. "
+            else "no gateway accepted the order: "
+        throw VarnirException(VarnirErrorCode.NODE_UNREACHABLE, message + failures.joinToString("; "), cause = refusal)
+            // One of them may have booked it; placing it again signs a second order.
+            .repeatSafe(failures.isEmpty())
     }
 }
 
@@ -563,8 +574,11 @@ fun VarnirClient.marketOrder(
             // gateway's book can lag the on-ledger marker, and the live matcher
             // may settle a resting maker first. Try the next best crossing
             // maker rather than failing the whole market order. Any OTHER error
-            // is real and propagates.
-            if (exception.code != VarnirErrorCode.ALREADY_SETTLED) throw exception
+            // is real and propagates, and so does this one after a lost reply:
+            // it can be OUR fill that settled the order, and the next order
+            // would be a second payment.
+            val lostReply = exception is LedgerRejectionException && exception.afterTransportFailure
+            if (exception.code != VarnirErrorCode.ALREADY_SETTLED || lostReply) throw exception
             sawRaced = true
         }
     }

@@ -250,6 +250,8 @@ private fun VarnirClient.orderNeedsApprovalFor(give: OrderLeg): Boolean {
  * the order with APPROVAL_REQUIRED (state changed between the read and the
  * post, say), it raises THAT signed order for approval once and returns
  * [PlacedOrderStatus.AWAITING_APPROVAL]. It does not retry again after that.
+ * The same when one gateway asked for approval and another did not answer: the
+ * proposal names the same order, so it settles once whatever that one booked.
  */
 @JvmOverloads
 fun VarnirClient.placeOrder(give: OrderLeg, want: OrderLeg, expireMs: Long, salt: String? = null): PlacedOrder {
@@ -259,7 +261,13 @@ fun VarnirClient.placeOrder(give: OrderLeg, want: OrderLeg, expireMs: Long, salt
         postOrder(signed)
     } catch (error: VarnirException) {
         if (error.code == VarnirErrorCode.TREASURY_GATED) return submitOrderProposal(signed)
-        throw error
+        if ((error.cause as? VarnirException)?.code != VarnirErrorCode.TREASURY_GATED) throw error
+        try {
+            return submitOrderProposal(signed)
+        } catch (proposal: VarnirException) {
+            // A refused proposal does not settle whether the order is on a book.
+            throw if (proposal.code == VarnirErrorCode.OUTCOME_UNKNOWN) proposal else error
+        }
     }
     return PlacedOrder(PlacedOrderStatus.POSTED, signed)
 }

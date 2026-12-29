@@ -198,9 +198,12 @@ internal class FakeTransport(
             routes.firstOrNull { path.contains(it.first) }?.second ?: "{}"
         }
 
-        /** A transport that answers each successive [sendOnce] call from a scripted list. See [answerSequence]. */
-        fun sequenced(answers: List<Triple<String, String?, Int?>>): FakeTransport {
-            val transport = FakeTransport { _, _ -> "{}" }
+        /**
+         * A transport that answers each successive [sendOnce] call from a scripted list, and every gateway read with
+         * [read]. See [answerSequence].
+         */
+        fun sequenced(answers: List<Triple<String, String?, Int?>>, read: String = "{}"): FakeTransport {
+            val transport = FakeTransport { _, _ -> read }
             transport.answerSequence = answers
             return transport
         }

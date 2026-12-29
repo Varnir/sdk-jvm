@@ -1,0 +1,35 @@
+# Test the Kotlin / Java SDK when a v* tag is pushed. Nothing is published.
+#
+# This repository is a one-way export from the Varnir monorepo: this file is
+# written by the export, and the monorepo's sync workflow pushes the tag.
+#
+# Maven Central publishing is not set up: the Gradle build has no publishing
+# block and no signing. Until a person adds both (a Sonatype Central account,
+# the namespace, a GPG key, then a publish step here), a release is the tag
+# and this test run only.
+name: Release check
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: The tag matches build.gradle.kts
+        run: test "v$(sed -n 's/^version *= *"\(.*\)"/\1/p' build.gradle.kts | head -1)" = "$GITHUB_REF_NAME"
+      - run: set -f; tests=""; for f in src/test/kotlin/site/varnir/sdk/*Test.kt; do n=$(basename "$f" .kt); case "$n" in NodeRead*) ;; *) tests="$tests --tests *.$n" ;; esac; done; ./gradlew test --no-daemon -q $tests
+      - run: ./gradlew build --no-daemon -q -x test

@@ -423,11 +423,17 @@ fun VarnirClient.createInvoice(
             claimed = true
         }
     } catch (e: VarnirException) {
-        if (claimedIds.isNotEmpty() && e.walletId == null) {
+        if (claimedIds.isNotEmpty()) {
             // This call claimed a wallet: say which, so the caller can look at it (and pass it as walletId).
-            e.walletId = claimedIds.last()
+            if (e.walletId == null) e.walletId = claimedIds.last()
+            // The same call again would claim another.
+            e.repeatSafe(false)
         }
+        // The retry token makes the same call safe to repeat: it finds the first call's invoice, and never claims again.
+        if (ask.fixedExpireAt != null) e.repeatSafe(true)
         throw e
+    } catch (e: InterruptedException) {
+        throw claimedIds.lastOrNull()?.let { interruptedAfterClaim(it, e) } ?: e
     }
 }
 

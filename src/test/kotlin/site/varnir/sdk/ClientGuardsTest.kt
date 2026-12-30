@@ -87,6 +87,32 @@ class ClientGuardsTest {
     }
 
     @Test
+    fun `the owner key cannot be added again, in any role`() {
+        // Adding an attached key REPLACES it, so this would leave the identity
+        // with no owner. The key it was computed from is the owner's, and so is
+        // the key that signs the change.
+        val signer = Signing.publicKeyForPrivateKey(testKey)
+        for (role in KeyRole.values().filter { it != KeyRole.OWNER }) {
+            for ((identity, publicKey) in listOf(
+                ownerIdentity to ownerKey,
+                "id0" to signer,
+                "id0" to signer.substring(2).uppercase(),
+            )) {
+                val transport = FakeTransport.byPath(
+                    "/" to """{"${'$'}umid":"u1","${'$'}summary":{"commit":1}}""",
+                )
+                val exception = assertFailsWith<VarnirException> {
+                    transport.client(identity = identity, privateKey = testKey)
+                        .addKey(AddKeyOptions(publicKey = publicKey, role = role))
+                }
+                assertEquals(VarnirErrorCode.VALIDATION, exception.code)
+                assertContains(exception.message!!, "own stake-100 owner key")
+                assertEquals(0, transport.requests.size)
+            }
+        }
+    }
+
+    @Test
     fun `expiring the last permanent key is refused`() {
         // THE lockout invariant. At least one authority must carry no `expire`
         // field at all - a far-future date does not count, because it still

@@ -176,6 +176,16 @@ fun VarnirClient.addKey(options: AddKeyOptions): String {
         add.put("expire", options.expire)
     }
 
+    // Adding a key that is already attached REPLACES it. Only the owner key can
+    // sign a key change, so the key signing this one is the owner's too.
+    if (Keys.computeIdentity(wireKey) == identity || Keys.samePublicKey(ownKeyPair()?.publicKey, wireKey)) {
+        throw VarnirException(
+            VarnirErrorCode.VALIDATION,
+            "addKey: that is this identity's own stake-100 owner key. Adding it would " +
+                "replace it with a lesser key, and nothing could re-key the identity again.",
+        )
+    }
+
     validatePolicy(options.policy)
 
     val input = JsonObject()
